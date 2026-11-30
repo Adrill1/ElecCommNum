@@ -130,3 +130,11 @@ plt.title("Spectrogramme de la somme")
 plt.xlabel("Time (s)")
 plt.ylabel("Frequency (Hz)")
 plt.show()
+
+# https://numpy.org/doc/stable/reference/random/generated/numpy.random.standard_normal.html
+# Bruit distribution normale (moyenne = 0, sigma = 1)
+bruit = np.random.standard_normal(N)
+bruit *= 1  # Ajuster l'amplitude du bruit
+
+
+
