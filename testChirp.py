@@ -1,67 +1,56 @@
-import math
 import numpy as np
 import matplotlib.pyplot as plt
 
 SF = 7
+M = 2**SF
 
-file = open("imageS.bmp", "rb")
-data = file.read()
+with open("imageS.bmp", "rb") as file:
+    data = file.read()
 
-print(data) #envoyer RF
+print(len(data), "octets")  # envoyer RF
 
-file2 = open("imageRecue.bmp", "wb")
-file2.write(file.read())
-
-for i in data:
-    print(i)
-    print(" ")
+with open("imageRecue.bmp", "wb") as file2:
+    file2.write(data)
 
 
 def single_chirp(inputValue, f0, Bandwidth, SymbolPeriod, fe):
-    chirpRate = Bandwidth / SymbolPeriod # chirp rate, Hz/s
-    nbEchantillons = int(fe * SymbolPeriod)
-    resultingSignal = []
-    frequencies = []    #for printing / plotting to verify
-    te = 1/fe
-    offset = inputValue / ((2**SF)-1)
+    nbEchantillons = int(round(fe * SymbolPeriod))
+    chirpRate = Bandwidth / SymbolPeriod                     # Hz/s
+    offset = inputValue * Bandwidth / M                      # 156,25 Hz par unité de symbole
     print("offset: ", offset, "Hz, chirpRate: ", chirpRate, "Hz/s")
-    for i in range(0, nbEchantillons, 1):
-        t = te*i
-        f = f0 + (chirpRate*t) + offset
-        if(f > (f0 + (Bandwidth/2))):
-            f -= Bandwidth
-        elif(f < (f0 + (Bandwidth/2))):
-            f += Bandwidth
-        resultingSignal.append(math.cos(2*3.1415*f*t))
-        frequencies.append(f / Bandwidth)
-    return resultingSignal, frequencies
+    t = np.arange(nbEchantillons) / fe
+    f = (f0 - Bandwidth / 2) + offset + chirpRate * t        # départ à f0 - BW/2 + décalage
+    f = np.where(f >= f0 + Bandwidth / 2, f - Bandwidth, f)   # repli en haut de bande
+    phase = 2 * np.pi * np.cumsum(f) / fe                    # phase = intégrale de f
+    return np.exp(1j * phase), f
 
-res, freqs = single_chirp(30, 15e3, 20e3, 6.4e-3, 1e6)
+
+fe = 1e6
+res, freqs = single_chirp(30, 15e3, 20e3, 6.4e-3, fe)
 
 N = len(res)
+t = np.arange(N) / fe
 
-X = np.fft.rfft(res)             # spectrum, positive frequencies only
-f = np.fft.rfftfreq(N, d=(1/30e3))    # frequency axis: 0 ... 
+X = np.fft.fftshift(np.fft.fft(res)) / N
+fx = np.fft.fftshift(np.fft.fftfreq(N, d=1 / fe))
 
-mag = np.abs(X) * 2 / N        # scale so a sine of amplitude A shows peak A
-mag[0] /= 2                    # DC term shouldn't be doubled
-
-plt.plot(f, mag)
-plt.xlabel("Frequency (Hz)")
+plt.plot(fx / 1e3, np.abs(X))
+plt.xlim(0, 40)
+plt.xlabel("Frequency (kHz)")
 plt.ylabel("Amplitude")
 plt.grid(True)
 plt.show()
 
-t = np.arange(N) * (1/1e6)   # [0, T, 2T, ..., (N-1)T]
-
-plt.plot(t, res)
-plt.xlabel("Time (s)")
+plt.plot(t * 1e3, res.real, label="I")
+plt.plot(t * 1e3, res.imag, label="Q")
+plt.xlabel("Time (ms)")
 plt.ylabel("Amplitude")
+plt.legend()
 plt.grid(True)
 plt.show()
 
-plt.plot(t, freqs)
-plt.xlabel("Time(s)")
-plt.ylabel("Freq(Hz)")
+plt.plot(t * 1e3, freqs / 1e3)
+plt.xlabel("Time (ms)")
+plt.ylabel("Freq (kHz)")
 plt.grid(True)
 plt.show()
