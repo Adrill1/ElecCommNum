@@ -132,13 +132,14 @@ plt.ylabel("Fréquence (Hz)")
 plt.show()
 
 # https://numpy.org/doc/stable/reference/random/generated/numpy.random.standard_normal.html
-# Bruit distribution normale (moyenne = 0, sigma = 1)
-bruit = np.random.standard_normal(N)
+# Bruit complexe gaussien (moyenne = 0) : x est complexe (I + jQ), donc on bruite les 2 voies
+# /sqrt(2) : chaque voie a une variance 1/2, la puissance totale du bruit vaut 1
+bruit = (np.random.standard_normal(N) + 1j*np.random.standard_normal(N)) / np.sqrt(2)
 bruit *= 1  # Ajuster l'amplitude du bruit
 
 
-X_bruit = np.fft.fft(bruit)
-fx = np.fft.fftfreq(N, d=1/fe)
+X_bruit = np.fft.fftshift(np.fft.fft(bruit))
+fx = np.fft.fftshift(np.fft.fftfreq(N, d=1/fe))
 
 plt.plot(fx, np.abs(X_bruit) / N)
 plt.title("FFT du bruit")
@@ -184,11 +185,13 @@ def demod_css(r, f0, BW, Tsymb, fe, M, nb_symb):
     return symboles_rec
 
 # une démodulation par porteuse : R[p] = symboles reçus sur la porteuse p
-R = []
-for p in range(NB_PORTEUSES):
-    R.append(demod_css(x_bruite, fc[p], BW, Tsymb, fe, M, nb_symb))
+R = []                          #Initialisation d'un tableau vide 
+for p in range(NB_PORTEUSES):   #Boucle allant de 0 à 3 soit 4 porteuse 
+    R.append(demod_css(x_bruite, fc[p], BW, Tsymb, fe, M, nb_symb))#On remplit R avec la demodulation du signal X qui est bruité en avec comme parametre fc[p]
 
-for p in range(NB_PORTEUSES):
+
+#Boucle de verification du tableau de sortie en comparaison avec celui d'entrer 
+for p in range(NB_PORTEUSES):    
     erreurs = 0
     for n in range(nb_symb):
         if R[p][n] != S[p][n]:
