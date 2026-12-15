@@ -148,8 +148,9 @@ if 0:
     plt.show()
 
 # https://numpy.org/doc/stable/reference/random/generated/numpy.random.standard_normal.html
-# Bruit distribution normale (moyenne = 0, sigma = 1)
-bruit = np.random.standard_normal(N)
+# Bruit complexe gaussien (moyenne = 0) : x est complexe (I + jQ), donc on bruite les 2 voies
+# /sqrt(2) : chaque voie a une variance 1/2, la puissance totale du bruit vaut 1
+bruit = (np.random.standard_normal(N) + 1j*np.random.standard_normal(N)) / np.sqrt(2)
 bruit *= 10  # Ajuster l'amplitude du bruit
 
 signal_bruite = bruit + x
