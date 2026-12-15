@@ -11,7 +11,8 @@ trame = "".join(format(octet, "08b") for octet in data)
 print(len(trame),"bits")
 print(trame[:len(trame)])
 
-
+NB_CHIRP_OFFSET = 4
+NB_ECH_RETARD = 20
 
 fe = 1e6
 BW =20e3
@@ -76,6 +77,12 @@ def single_chirp(k, f0, BW, Tsymb, fe):
 x_porteuses = []
 for p in range(NB_PORTEUSES):
     x_p = []
+
+    #ajout preambule
+    for i in range(NB_CHIRP_OFFSET):
+        chirp = single_chirp(0, fc[p], BW, Tsymb, fe)
+        x_p.append(chirp)
+
     for k in S[p]:
         chirp = single_chirp(k, fc[p], BW, Tsymb, fe)
         x_p.append(chirp)
@@ -90,7 +97,9 @@ for n in range(N): # pour chaque instant n
         x[n] = x[n] + x_porteuses[p][n] # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
 print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
 
-
+# Ajout retard
+for i in range(NB_ECH_RETARD):
+    x = np.insert(x, 0, 0)
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
