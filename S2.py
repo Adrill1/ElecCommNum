@@ -11,7 +11,8 @@ trame = "".join(format(octet, "08b") for octet in data)
 print(len(trame),"bits")
 print(trame[:len(trame)])
 
-
+NB_CHIRP_OFFSET = 4
+NB_ECH_RETARD = 20
 
 fe = 1e6
 BW =20e3
@@ -19,7 +20,7 @@ SF= 7
 M=2**SF
 Tsymb=M/BW
 Ns = int(round(fe * Tsymb))
-fc = [15e3, 40e3, 65e3, 90e3] # fc[0], fc[1], fc[2], fc[3]
+fc = [15e3, 40e3, 65e3, 90e3] # f0, f1, f2, f3
 NB_PORTEUSES = len(fc)
 # ---------- 3. Logique S/P ----------
 bloc = SF * NB_PORTEUSES #28bits
@@ -62,172 +63,173 @@ print("Symboles par porteuse :", nb_symb)
 
 # ---------- 4. Modulateurs CSS ----------
 # chirp d'un symbole autour de f0 (cf testChirp.py)
-def single_chirp(k, f0, BW, Tsymb, fe):
-    Ns = int(round(fe * Tsymb))
-    chirp_rate = BW / Tsymb # chirp rate, Hz/s
-    offset = k * BW / M # 156,25 Hz par unité de symbole
-    t_local = np.arange(Ns) / fe
-    f = (f0 - BW/2) + offset + chirp_rate*t_local # départ à f0 - BW/2 + décalage
-    f = np.where(f >= f0 + BW/2, f - BW, f) # repli en haut de bande
+def single_chirp(inputValue, f0, Bandwidth, SymbolDuration, fe):
+    nbEchantillons = int(round(fe * SymbolDuration))
+    chirpRate = Bandwidth / SymbolDuration # chirp rate, Hz/s
+    offset = inputValue * Bandwidth / M # 156,25 Hz par unité de symbole
+    t = np.arange(nbEchantillons) / fe
+    f = (f0 - Bandwidth/2) + offset + chirpRate*t # départ à f0 - BW/2 + décalage
+    f = np.where(f >= f0 + Bandwidth/2, f - Bandwidth, f) # repli en haut de bande
     phase = 2*np.pi*np.cumsum(f)/fe # phase = intégrale de f
     return np.exp(1j*phase)
 
-# pour chaque porteuse : on met bout à bout les chirps des symboles de S[p]
+# une voie par porteuse : on met bout à bout les chirps des symboles de S[p]
 x_porteuses = []
 for p in range(NB_PORTEUSES):
-    x_p = []
+    voie = []
+
+    #ajout preambule
+    for i in range(NB_CHIRP_OFFSET):
+        chirp = single_chirp(0, fc[p], BW, Tsymb, fe)
+        voie.append(chirp)
+
+    #ajout data
     for k in S[p]:
         chirp = single_chirp(k, fc[p], BW, Tsymb, fe)
-        x_p.append(chirp)
-    x_porteuses.append(np.concatenate(x_p))
+        voie.append(chirp)
+    x_porteuses.append(np.concatenate(voie))
 
 
 # ---------- 5. Somme ----------
-N = len(x_porteuses[0]) # nombre d'échantillons d'une porteuse
-x = np.zeros(N, dtype=complex) # signal vide de la bonne longueur
-for n in range(N): # pour chaque instant n
+nb_ech = len(x_porteuses[0]) # nombre d'échantillons d'une voie
+x = np.zeros(nb_ech, dtype=complex) # signal vide de la bonne longueur
+for n in range(nb_ech): # pour chaque instant n
     for p in range(NB_PORTEUSES): # on ajoute l'échantillon n de chaque porteuse
         x[n] = x[n] + x_porteuses[p][n] # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
+
+# Ajout retard
+for i in range(NB_ECH_RETARD):
+    x = np.insert(x, 0, 0)
+
 print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
-
-
+print(x)
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
 n_aff = 3*Ns # 3 premiers symboles
 
-for p in range(NB_PORTEUSES):
-    plt.plot(t[:n_aff]*1e3, x_porteuses[p][:n_aff].real)
-    plt.title("Porteuse fc[%d] = %d kHz, symboles %s" % (p, fc[p]/1e3, S[p][:3]))
-    plt.xlabel("Temps (ms)")
+if 0:
+    for p in range(NB_PORTEUSES):
+        plt.plot(t[:n_aff]*1e3, x_porteuses[p][:n_aff].real)
+        plt.title("Porteuse f%d = %d kHz, symboles %s" % (p, fc[p]/1e3, S[p][:3]))
+        plt.xlabel("Time (ms)")
+        plt.ylabel("Amplitude")
+        plt.grid(True)
+        plt.show()
+
+if 0:
+    plt.plot(t[:n_aff]*1e3, x[:n_aff].real)
+    plt.title("Somme des 4 porteuses")
+    plt.xlabel("Time (ms)")
     plt.ylabel("Amplitude")
     plt.grid(True)
     plt.show()
-
-plt.plot(t[:n_aff]*1e3, x[:n_aff].real)
-plt.title("Somme des 4 porteuses")
-plt.xlabel("Temps (ms)")
-plt.ylabel("Amplitude")
-plt.grid(True)
-plt.show()
 
 N = len(x)
 X = np.fft.fftshift(np.fft.fft(x)) / N
 fx = np.fft.fftshift(np.fft.fftfreq(N, d=1/fe))
 
-plt.plot(fx/1e3, 20*np.log10(np.abs(X) + 1e-12))
-plt.xlim(-20, 120)
-plt.ylim(-100, -10)
-plt.title("Spectre de la somme")
-plt.xlabel("Fréquence (kHz)")
-plt.ylabel("|X(f)| (dB)")
-plt.grid(True)
-plt.show()
+if 0:
+    plt.plot(fx/1e3, 20*np.log10(np.abs(X) + 1e-12))
+    plt.xlim(-20, 120)
+    plt.ylim(-100, -10)
+    plt.title("Spectre de la somme")
+    plt.xlabel("Frequency (kHz)")
+    plt.ylabel("|X(f)| (dB)")
+    plt.grid(True)
+    plt.show()
 
-plt.specgram(x[:6*Ns], NFFT=512, Fs=fe, noverlap=448) # 6 premiers symboles
-plt.ylim(0, 110e3)
-plt.title("Spectrogramme de la somme")
-plt.xlabel("Temps (s)")
-plt.ylabel("Fréquence (Hz)")
-plt.show()
+if 0:
+    plt.specgram(x[:6*Ns], NFFT=512, Fs=fe, noverlap=448) # 6 premiers symboles
+    plt.ylim(0, 110e3)
+    plt.title("Spectrogramme de la somme")
+    plt.xlabel("Time (s)")
+    plt.ylabel("Frequency (Hz)")
+    plt.show()
 
 # https://numpy.org/doc/stable/reference/random/generated/numpy.random.standard_normal.html
-# Bruit distribution normale (moyenne = 0, sigma = 1)
-bruit = np.random.standard_normal(N)
-bruit *= 1  # Ajuster l'amplitude du bruit
+# Bruit complexe gaussien (moyenne = 0) : x est complexe (I + jQ), donc on bruite les 2 voies
+# /sqrt(2) : chaque voie a une variance 1/2, la puissance totale du bruit vaut 1
+bruit = (np.random.standard_normal(N) + 1j*np.random.standard_normal(N)) / np.sqrt(2)
+bruit *= 10  # Ajuster l'amplitude du bruit
+
+signal_bruite = bruit + x
+
+if 0:
+    plt.plot(t[:n_aff]*1e3, bruit[:n_aff].real)
+    plt.title("Bruit")
+    plt.xlabel("Time (ms)")
+    plt.ylabel("Amplitude")
+    plt.grid(True)
+    plt.show()
+
+# ---------- 5. Démodulateur ----------
+# Multiplier par conjugué
+def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
+    conj = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe)) #chirp de ref
+    mult = conj * inputChirp
+    
+    N = np.size(mult)
+    M = int(round(Bandwidth * SymbolDuration))                 # 2^SF
+
+    spectrum = np.fft.fft(mult)
+
+    # repli du spectre : les 2 raies dues au wrap (utile si fe > B)
+    if N > M:
+        folded = np.abs(spectrum[:M]) + np.abs(spectrum[N - M:])
+    else:
+        folded = np.abs(spectrum)
+    
+    k = int(np.argmax(folded))
+    return k    #k: 0..127
+
+# Test du demod chirp avec 1 valeur
+#r = demod_singlechirp(single_chirp(120, fc[0], BW, Tsymb, fe), fc[0], BW, Tsymb, fe)
+#print(r)    #affiche 120
+
+def demod_multi(x, fe, f0_list, B, Ts):
+    N = int(round(fe * Ts))          # échantillons par symbole
+    nsym = len(x) // N
+    out = np.zeros((len(f0_list), nsym), dtype=int)
+    for c, f0 in enumerate(f0_list):
+        for s in range(nsym):
+            seg = x[s*N:(s+1)*N]
+            out[c, s] = demod_singlechirp(seg, f0, B, Ts, fe)
+    return out
+
+def demod_chain(x, fe, f0_list, B, Ts):
+    # 1. démodulation : chaque canal lit le même x avec son f0
+    out = demod_multi(x, fe, f0_list, B, Ts)      # forme (4, nsym)
+
+    # 2. ré-entrelacement round-robin
+    words = out.T.reshape(-1)                     # mot 4*s + c = out[c, s]
+
+    # 3. mots -> bits (7 bits par mot, MSB en premier)
+    bits = ((words[:, None] >> np.arange(6, -1, -1)) & 1).reshape(-1)
+    return words, bits
 
 
-X_bruit = np.fft.fft(bruit)
-fx = np.fft.fftfreq(N, d=1/fe)
+def words_to_file(words, filename="out.bmp"):
+    # mots -> bits (7 bits par mot, MSB en premier, même convention que l'émetteur)
+    bits = ((words[:, None] >> np.arange(6, -1, -1)) & 1).astype(np.uint8).reshape(-1)
 
-plt.plot(fx, np.abs(X_bruit) / N)
-plt.title("FFT du bruit")
-plt.xlabel("Fréquence (Hz)")
-plt.ylabel("Amplitude")
-plt.grid(True)
-plt.show()
+    # on garde un multiple de 8 bits (le padding éventuel de fin est jeté)
+    bits = bits[: len(bits) // 8 * 8]
 
+    # bits -> octets
+    data = np.packbits(bits).tobytes()
 
+    # le BMP indique sa taille réelle aux octets 2 à 5 (little endian) : on tronque dessus
+    if data[:2] == b"BM":
+        size = int.from_bytes(data[2:6], "little")
+        data = data[:size]
+    else:
+        print("Attention : pas de signature 'BM' au début, décalage ou mauvais ordre de bits ?")
 
-x_bruite = bruit + x
-
-X_bruite = np.fft.fftshift(np.fft.fft(x_bruite)) / N
-fx = np.fft.fftshift(np.fft.fftfreq(N, d=1/fe))
-
-plt.plot(fx/1e3, 20*np.log10(np.abs(X_bruite) + 1e-12))
-plt.xlim(-20, 120)
-plt.ylim(-100, -10)
-plt.title("Spectre du signal bruité (bruit + x)")
-plt.xlabel("Fréquence (kHz)")
-plt.ylabel("|X(f)| (dB)")
-plt.grid(True)
-plt.show()
-
-# ---------- 7. Démodulateurs CSS ----------
-# multiplication par le chirp conjugué (k = 0) puis FFT sur Ns points
-# 1 case de FFT = fe/Ns = BW/M = 156,25 Hz = 1 symbole=[7bits]
-def demod_css(r, f0, BW, Tsymb, fe, M, nb_symb):
-    Ns = int(round(fe * Tsymb))# AN : fe * Tsymbol =  1 000 000 * 0,0064 s = 6400 qui est le nombre d'échantillons dans un symbole
-    ref = np.conj(single_chirp(0, f0, BW, Tsymb, fe))  # chirp de référence conjugué pour le passage à l'inverse inverse 
-    symboles_rec = []                                  # initialisation d'un tableau vide pour reconstruire l'image 
-    for n in range(nb_symb):                           # Boucle n allant de 0 nb_symb = len(S[0]) = 112 
-        fenetre = np.zeros(Ns, dtype=complex)
-        for m in range(Ns):
-            fenetre[m] = r[n*Ns + m]                     # échantillons du symbole n
-        
-        spectre = np.abs(np.fft.fft(fenetre * ref))    # déchirp + FFT
-        zone_A = spectre[0:M]                          # morceau avant le repli (fréquences positives)
-        zone_B = spectre[Ns-M:Ns]                      # morceau après le repli (fréquences négatives)
-        spectre_utile = zone_A + zone_B                # on recolle les 2 morceaux du symbole
-        k = int(np.argmax(spectre_utile))
-        symboles_rec.append(k)
-    return symboles_rec
-
-# une démodulation par porteuse : R[p] = symboles reçus sur la porteuse p
-R = []
-for p in range(NB_PORTEUSES):
-    R.append(demod_css(x_bruite, fc[p], BW, Tsymb, fe, M, nb_symb))
-
-for p in range(NB_PORTEUSES):
-    erreurs = 0
-    for n in range(nb_symb):
-        if R[p][n] != S[p][n]:
-            erreurs += 1
-    print("Porteuse", p, ":", erreurs, "symboles faux sur", nb_symb)
+    with open(filename, "wb") as f:
+        f.write(data)
 
 
-# ---------- 8. Logique P/S ----------
-# inverse de S[p] = symboles[p::NB_PORTEUSES] : on relit les porteuses à tour de rôle
-symboles_rec = []
-for n in range(nb_symb):
-    for p in range(NB_PORTEUSES):
-        symboles_rec.append(R[p][n])
-
-# chaque symbole redonne 7 bits
-trame_rec = ""
-for k in symboles_rec:
-    trame_rec += format(k, "07b")
-
-# on enlève les zéros de bourrage ajoutés à l'émission
-trame_rec = trame_rec[:8*len(data)]
-
-erreurs_bits = 0
-for i in range(len(trame_rec)):
-    if trame_rec[i] != trame[i]:
-        erreurs_bits += 1
-print("TEB :", erreurs_bits, "/", len(trame_rec), "=", erreurs_bits/len(trame_rec))
-
-
-# ---------- 9. Fichier image ----------
-# paquets de 8 bits -> octets
-octets = []
-for i in range(0, len(trame_rec), 8):
-    octets.append(int(trame_rec[i:i+8], 2))
-octets = bytes(octets)
-
-file2 = open("imageRecue.bmp", "wb")
-file2.write(octets)
-file2.close()
-print("Fichier identique :", octets == data)
-
-
+words, bits = demod_chain(signal_bruite, fe, fc, BW, Tsymb)
+print(words)
+words_to_file(words, "out.bmp")
