@@ -12,7 +12,7 @@ print(len(trame),"bits")
 print(trame[:len(trame)])
 
 NB_CHIRP_OFFSET = 4
-NB_ECH_RETARD = 20
+NB_ECH_RETARD = 3000
 
 fe = 1e6
 BW =20e3
@@ -51,6 +51,7 @@ for p in range(NB_PORTEUSES):
 
 nb_symb = len(S[0])
 
+print("Temps symb: " ,Tsymb)
 
 print("Symboles par porteuse :", nb_symb)
 
@@ -78,15 +79,16 @@ x_porteuses = []
 for p in range(NB_PORTEUSES):
     voie = []
 
-    #ajout preambule
-    for i in range(NB_CHIRP_OFFSET):
-        chirp = single_chirp(0, fc[p], BW, Tsymb, fe)
-        voie.append(chirp)
+    # préambule : chirps de base sur la porteuse 0, silence sur les autres
+    if p == 0:
+        for i in range(NB_CHIRP_OFFSET):
+            voie.append(single_chirp(0, fc[0], BW, Tsymb, fe))
+    else:
+        voie.append(np.zeros(NB_CHIRP_OFFSET * Ns, dtype=complex))
 
-    #ajout data
+    # data
     for k in S[p]:
-        chirp = single_chirp(k, fc[p], BW, Tsymb, fe)
-        voie.append(chirp)
+        voie.append(single_chirp(k, fc[p], BW, Tsymb, fe))
     x_porteuses.append(np.concatenate(voie))
 
 
@@ -102,7 +104,7 @@ for i in range(NB_ECH_RETARD):
     x = np.insert(x, 0, 0)
 
 print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
-print(x)
+#print(x)
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
@@ -151,7 +153,7 @@ if 0:
 # Bruit complexe gaussien (moyenne = 0) : x est complexe (I + jQ), donc on bruite les 2 voies
 # /sqrt(2) : chaque voie a une variance 1/2, la puissance totale du bruit vaut 1
 bruit = (np.random.standard_normal(N) + 1j*np.random.standard_normal(N)) / np.sqrt(2)
-bruit *= 10  # Ajuster l'amplitude du bruit
+bruit *= 0  # Ajuster l'amplitude du bruit
 
 signal_bruite = bruit + x
 
@@ -186,6 +188,34 @@ def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
 # Test du demod chirp avec 1 valeur
 #r = demod_singlechirp(single_chirp(120, fc[0], BW, Tsymb, fe), fc[0], BW, Tsymb, fe)
 #print(r)    #affiche 120
+
+def spectre_replie(seg, f0, B, Ts, fe):
+    """FFT(seg * conj(chirp ref)), repliée sur M bins comme dans demod_singlechirp."""
+    ref = np.conjugate(single_chirp(0, f0, B, Ts, fe))
+    spectrum = np.fft.fft(seg * ref)
+    N = len(seg)
+    M = int(round(B * Ts))
+    return np.abs(spectrum[:M]) + np.abs(spectrum[N - M:])
+
+def retard_grossier(x, f0, B, Ts, fe, nb_preambule):
+    """Estimation à ±fe/(2B) échantillons, via la formule du prof."""
+    Ns = int(round(fe * Ts))
+    M = int(round(B * Ts))
+    cumul = np.zeros(M)
+    # fenêtres j = 1 .. nb-1 : entièrement dans le préambule si 0 <= d < Ns
+    for j in range(1, nb_preambule):
+        cumul += spectre_replie(x[j*Ns:(j+1)*Ns], f0, B, Ts, fe)
+    k = int(np.argmax(cumul))                  # pic, entre 0 et M-1
+    return int(((-k) % M) * fe / B)            # d = (N/2 - imax) * fe/B
+
+def synchroniser(x, f0, B, Ts, fe, nb_preambule):
+    Ns = int(round(fe * Ts))
+    d0 = retard_grossier(x, f0, B, Ts, fe, nb_preambule)
+    print("Retard grossier :", d0, "échantillons")
+    debut_data = d0 + nb_preambule * Ns
+    # on rajoute un symbole de zéros : si d est surestimé de quelques échantillons,
+    # le dernier symbole ne doit pas être perdu par le len(x)//N de demod_multi
+    return np.concatenate([x[debut_data:], np.zeros(Ns, dtype=complex)])
 
 def demod_multi(x, fe, f0_list, B, Ts):
     N = int(round(fe * Ts))          # échantillons par symbole
@@ -230,6 +260,7 @@ def words_to_file(words, filename="out.bmp"):
         f.write(data)
 
 
-words, bits = demod_chain(signal_bruite, fe, fc, BW, Tsymb)
-print(words)
+signal_sync = synchroniser(signal_bruite, fc[0], BW, Tsymb, fe, NB_CHIRP_OFFSET)
+words, bits = demod_chain(signal_sync, fe, fc, BW, Tsymb)
 words_to_file(words, "out.bmp")
+print(words)
