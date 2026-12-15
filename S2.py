@@ -11,7 +11,8 @@ trame = "".join(format(octet, "08b") for octet in data)
 print(len(trame),"bits")
 print(trame[:len(trame)])
 
-
+NB_CHIRP_OFFSET = 4
+NB_ECH_RETARD = 20
 
 fe = 1e6
 BW =20e3
@@ -76,6 +77,13 @@ def single_chirp(inputValue, f0, Bandwidth, SymbolDuration, fe):
 x_porteuses = []
 for p in range(NB_PORTEUSES):
     voie = []
+
+    #ajout preambule
+    for i in range(NB_CHIRP_OFFSET):
+        chirp = single_chirp(0, fc[p], BW, Tsymb, fe)
+        voie.append(chirp)
+
+    #ajout data
     for k in S[p]:
         chirp = single_chirp(k, fc[p], BW, Tsymb, fe)
         voie.append(chirp)
@@ -88,7 +96,13 @@ x = np.zeros(nb_ech, dtype=complex) # signal vide de la bonne longueur
 for n in range(nb_ech): # pour chaque instant n
     for p in range(NB_PORTEUSES): # on ajoute l'échantillon n de chaque porteuse
         x[n] = x[n] + x_porteuses[p][n] # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
+
+# Ajout retard
+for i in range(NB_ECH_RETARD):
+    x = np.insert(x, 0, 0)
+
 print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
+print(x)
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
@@ -166,7 +180,7 @@ def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
         folded = np.abs(spectrum)
     
     k = int(np.argmax(folded))
-    return k
+    return k    #k: 0..127
 
 # Test du demod chirp avec 1 valeur
 #r = demod_singlechirp(single_chirp(120, fc[0], BW, Tsymb, fe), fc[0], BW, Tsymb, fe)
@@ -193,9 +207,6 @@ def demod_chain(x, fe, f0_list, B, Ts):
     bits = ((words[:, None] >> np.arange(6, -1, -1)) & 1).reshape(-1)
     return words, bits
 
-words, bits = demod_chain(signal_bruite, fe, fc, BW, Tsymb)
-print(words)
-
 
 def words_to_file(words, filename="out.bmp"):
     # mots -> bits (7 bits par mot, MSB en premier, même convention que l'émetteur)
@@ -217,4 +228,7 @@ def words_to_file(words, filename="out.bmp"):
     with open(filename, "wb") as f:
         f.write(data)
 
+
+words, bits = demod_chain(signal_bruite, fe, fc, BW, Tsymb)
+print(words)
 words_to_file(words, "out.bmp")
