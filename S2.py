@@ -12,9 +12,7 @@ print(len(trame),"bits")
 print(trame[:len(trame)])
 
 NB_CHIRP_OFFSET = 4
-NB_CHIRP_DESC = NB_CHIRP_OFFSET
-NB_ECH_RETARD = 20
-
+NB_ECH_RETARD = 3000
 
 fe = 1e6
 BW =20e3
@@ -53,13 +51,14 @@ for p in range(NB_PORTEUSES):
 
 nb_symb = len(S[0])
 
+print("Temps symb: " ,Tsymb)
 
 print("Symboles par porteuse :", nb_symb)
 
 #file2=open("Imagerecu.bmp","wb")
 #file2.write(data)
 
-# 7bits par symbole soit 128 chip et Tsymb = 2𝑆𝐹/BW= 128/20 000=6,4 ms et symb = BW/2𝑆𝐹 ≈ 156,25 symboles/s
+# 7bits par symbole soit 128 chip et Tsymb = 2𝑆𝐹/BW= 128/20 000=64 ms et symb = BW/2𝑆𝐹 ≈ 156,25 symboles/s
 
 
 
@@ -75,45 +74,37 @@ def single_chirp(inputValue, f0, Bandwidth, SymbolDuration, fe):
     phase = 2*np.pi*np.cumsum(f)/fe # phase = intégrale de f
     return np.exp(1j*phase)
 
-# chirp descendant autour de f0 : de f0 + BW/2 à f0 - BW/2 (pour le SFD)
-def single_downchirp(f0, Bandwidth, SymbolDuration, fe):
-    nbEchantillons = int(round(fe * SymbolDuration))
-    chirpRate = Bandwidth / SymbolDuration
-    t = np.arange(nbEchantillons) / fe
-    f = (f0 + Bandwidth/2) - chirpRate*t
-    phase = 2*np.pi*np.cumsum(f)/fe
-    return np.exp(1j*phase)
-
 # une voie par porteuse : on met bout à bout les chirps des symboles de S[p]
 x_porteuses = []
 for p in range(NB_PORTEUSES):
     voie = []
 
-    #ajout preambule : chirps montants
-    for i in range(NB_CHIRP_OFFSET):
-        chirp = single_chirp(0, fc[p], BW, Tsymb, fe)
-        voie.append(chirp)
+    # préambule : chirps de base sur la porteuse 0, silence sur les autres
+    if p == 0:
+        for i in range(NB_CHIRP_OFFSET):
+            voie.append(single_chirp(0, fc[0], BW, Tsymb, fe))
+    else:
+        voie.append(np.zeros(NB_CHIRP_OFFSET * Ns, dtype=complex))
 
-    #ajout SFD : chirps descendants
-    for i in range(NB_CHIRP_DESC):
-        chirp = single_downchirp(fc[p], BW, Tsymb, fe)
-        voie.append(chirp)
-
-    #ajout data
+    # data
     for k in S[p]:
-        chirp = single_chirp(k, fc[p], BW, Tsymb, fe)
-        voie.append(chirp)
+        voie.append(single_chirp(k, fc[p], BW, Tsymb, fe))
     x_porteuses.append(np.concatenate(voie))
 
 
 # ---------- 5. Somme ----------
-x = np.sum(x_porteuses, axis=0) # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
+nb_ech = len(x_porteuses[0]) # nombre d'échantillons d'une voie
+x = np.zeros(nb_ech, dtype=complex) # signal vide de la bonne longueur
+for n in range(nb_ech): # pour chaque instant n
+    for p in range(NB_PORTEUSES): # on ajoute l'échantillon n de chaque porteuse
+        x[n] = x[n] + x_porteuses[p][n] # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
 
-# Ajout retard : NB_ECH_RETARD zéros au début
-x = np.concatenate([np.zeros(NB_ECH_RETARD, dtype=complex), x])
+# Ajout retard
+for i in range(NB_ECH_RETARD):
+    x = np.insert(x, 0, 0)
 
 print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
-print(x)
+#print(x)
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
@@ -162,7 +153,7 @@ if 0:
 # Bruit complexe gaussien (moyenne = 0) : x est complexe (I + jQ), donc on bruite les 2 voies
 # /sqrt(2) : chaque voie a une variance 1/2, la puissance totale du bruit vaut 1
 bruit = (np.random.standard_normal(N) + 1j*np.random.standard_normal(N)) / np.sqrt(2)
-bruit *= 10  # Ajuster l'amplitude du bruit
+bruit *= 0  # Ajuster l'amplitude du bruit
 
 signal_bruite = bruit + x
 
@@ -198,11 +189,37 @@ def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
 #r = demod_singlechirp(single_chirp(120, fc[0], BW, Tsymb, fe), fc[0], BW, Tsymb, fe)
 #print(r)    #affiche 120
 
+def spectre_replie(seg, f0, B, Ts, fe):
+    """FFT(seg * conj(chirp ref)), repliée sur M bins comme dans demod_singlechirp."""
+    ref = np.conjugate(single_chirp(0, f0, B, Ts, fe))
+    spectrum = np.fft.fft(seg * ref)
+    N = len(seg)
+    M = int(round(B * Ts))
+    return np.abs(spectrum[:M]) + np.abs(spectrum[N - M:])
+
+def retard_grossier(x, f0, B, Ts, fe, nb_preambule):
+    """Estimation à ±fe/(2B) échantillons, via la formule du prof."""
+    Ns = int(round(fe * Ts))
+    M = int(round(B * Ts))
+    cumul = np.zeros(M)
+    # fenêtres j = 1 .. nb-1 : entièrement dans le préambule si 0 <= d < Ns
+    for j in range(1, nb_preambule):
+        cumul += spectre_replie(x[j*Ns:(j+1)*Ns], f0, B, Ts, fe)
+    k = int(np.argmax(cumul))                  # pic, entre 0 et M-1
+    return int(((-k) % M) * fe / B)            # d = (N/2 - imax) * fe/B
+
+def synchroniser(x, f0, B, Ts, fe, nb_preambule):
+    Ns = int(round(fe * Ts))
+    d0 = retard_grossier(x, f0, B, Ts, fe, nb_preambule)
+    print("Retard grossier :", d0, "échantillons")
+    debut_data = d0 + nb_preambule * Ns
+    # on rajoute un symbole de zéros : si d est surestimé de quelques échantillons,
+    # le dernier symbole ne doit pas être perdu par le len(x)//N de demod_multi
+    return np.concatenate([x[debut_data:], np.zeros(Ns, dtype=complex)])
+
 def demod_multi(x, fe, f0_list, B, Ts):
     N = int(round(fe * Ts))          # échantillons par symbole
-    nsym = int(round(len(x) / N))     # arrondi : tolère une erreur de synchro de quelques échantillons
-    if len(x) < nsym * N:             # complète le dernier symbole tronqué par des zéros
-        x = np.concatenate([x, np.zeros(nsym * N - len(x), dtype=complex)])
+    nsym = len(x) // N
     out = np.zeros((len(f0_list), nsym), dtype=int)
     for c, f0 in enumerate(f0_list):
         for s in range(nsym):
@@ -242,122 +259,8 @@ def words_to_file(words, filename="out.bmp"):
     with open(filename, "wb") as f:
         f.write(data)
 
-# ---------- 7. Synchronisation sur le préambule ----------
-# Spectre d'une fenêtre d'un symbole après dechirp (multiplication par le conjugué de l'upchirp 0)
-# fftshift : 0 Hz se retrouve à l'indice N/2
-# on additionne les 4 porteuses pour être plus robuste au bruit
-def spectre_dechirp(seg, f0_list, Bandwidth, SymbolDuration, fe):
-    N = np.size(seg)
-    spectre = np.zeros(N)
-    for f0 in f0_list:
-        conj = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe)) #chirp de ref
-        mult = conj * seg
-        spectre = spectre + np.abs(np.fft.fftshift(np.fft.fft(mult)))
-    return spectre
 
-# Estimation du retard avec la formule du prof : Neff = fe/B * (N/2 - imax)
-# un retard de tau échantillons donne, après dechirp, un pic à -tau*B/fe cases de 0 Hz
-# résolution : 1 case = fe/B = 50 échantillons
-def estimer_retard(x, f0_list, Bandwidth, SymbolDuration, fe):
-    N = int(round(fe * SymbolDuration))      # échantillons par symbole
-    M = int(round(Bandwidth * SymbolDuration))   # 2^SF
-    seg = x[N:2*N]                           # 2e chirp du préambule (on suppose retard < Ns)
-    spectre = spectre_dechirp(seg, f0_list, Bandwidth, SymbolDuration, fe)
-
-    # on cherche le pic entre N/2 - M et N/2 + M (bande du chirp)
-    debut = N//2 - M
-    fin = N//2 + M
-    imax = debut + int(np.argmax(spectre[debut:fin+1]))
-
-    Neff = int(round(fe/Bandwidth * (N/2 - imax)))   # formule du prof
-    Neff = Neff % N                                  # le préambule se répète tous les Ns
-    return Neff
-
-# Affinage du retard : la formule n'est précise qu'à ±25 échantillons
-# on teste tous les décalages autour de Neff et on garde celui qui corrèle le mieux avec l'upchirp
-def affiner_retard(x, Neff, f0_list, Bandwidth, SymbolDuration, fe):
-    N = int(round(fe * SymbolDuration))
-    pas = int(round(fe / Bandwidth))         # 1 case de FFT = 50 échantillons
-    meilleur_n = Neff
-    meilleur_score = 0
-    for n in range(Neff - pas, Neff + pas + 1):
-        seg = x[N+n : 2*N+n]                 # fenêtre calée sur le 2e chirp si n = retard
-        score = 0
-        for f0 in f0_list:
-            conj = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe))
-            score = score + abs(np.sum(seg * conj))
-        if score > meilleur_score:
-            meilleur_score = score
-            meilleur_n = n
-    return meilleur_n % N
-
-# Recherche du SFD : on part de n0 (début d'un upchirp) et on avance d'un symbole à la fois
-# jusqu'au premier symbole qui ressemble plus à un downchirp qu'à un upchirp
-def trouver_sfd(x, n0, f0_list, Bandwidth, SymbolDuration, fe):
-    N = int(round(fe * SymbolDuration))
-    i = n0
-    while i + N <= len(x):
-        seg = x[i:i+N]
-        score_up = 0
-        score_down = 0
-        for f0 in f0_list:
-            up = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe))
-            down = np.conjugate(single_downchirp(f0, Bandwidth, SymbolDuration, fe))
-            score_up = score_up + abs(np.sum(seg * up))
-            score_down = score_down + abs(np.sum(seg * down))
-        if score_down > score_up:
-            return i
-        i = i + N
-    print("Attention : SFD non trouvé")
-    return n0
-
-
-Neff = estimer_retard(signal_bruite, fc, BW, Tsymb, fe)
-n0 = affiner_retard(signal_bruite, Neff, fc, BW, Tsymb, fe)
-print("Retard avec la formule :", Neff, "| après affinage :", n0, "| réel :", NB_ECH_RETARD)
-
-# Retard en temporel : signal reçu, signal compensé et signal émis (sans bruit pour que ce soit lisible)
-if 1:
-    n_aff = NB_ECH_RETARD + 100
-    n = np.arange(n_aff)
-    plt.plot(n, x[:n_aff].real, label="Reçu (retard de %d éch.)" % NB_ECH_RETARD)
-    plt.plot(n, x[n0:n0+n_aff].real, "--", label="Reçu compensé (décalé de n0 = %d éch.)" % n0)
-    plt.plot(n, x[NB_ECH_RETARD:NB_ECH_RETARD+n_aff].real, ":", color="k", label="Émis")
-    plt.axvline(n0, color="r", label="n0")
-    plt.title("Retard et compensation du retard")
-    plt.xlabel("Échantillon")
-    plt.ylabel("Amplitude")
-    plt.legend()
-    plt.grid(True)
-    plt.show()
-
-# Retard en fréquentiel : spectre après dechirp, avant puis après compensation du retard
-if 1:
-    cases = np.arange(-M, M+1)                       # cases autour de 0 Hz (indice N/2)
-    spectre_avant = spectre_dechirp(signal_bruite[Ns:2*Ns], fc, BW, Tsymb, fe)
-    spectre_apres = spectre_dechirp(signal_bruite[Ns+n0:2*Ns+n0], fc, BW, Tsymb, fe)
-    imax = Ns//2 - int(round(Neff * BW / fe))       # position du pic donnée par la formule
-
-    plt.subplot(2, 1, 1)
-    plt.plot(cases, spectre_avant[Ns//2-M : Ns//2+M+1])
-    plt.axvline(imax - Ns//2, color="r", linestyle="--", label="imax - N/2 = %d" % (imax - Ns//2))
-    plt.title("Avant : Neff = fe/B*(N/2 - imax) = %d éch." % Neff)
-    plt.ylabel("|FFT|")
-    plt.legend()
-    plt.grid(True)
-
-    plt.subplot(2, 1, 2)
-    plt.plot(cases, spectre_apres[Ns//2-M : Ns//2+M+1], color="g")
-    plt.title("Après compensation de n0 = %d éch. : pic ramené à 0" % n0)
-    plt.xlabel("Case de FFT par rapport à N/2 (1 case = %.2f Hz)" % (BW/M))
-    plt.ylabel("|FFT|")
-    plt.grid(True)
-    plt.tight_layout()
-    plt.show()
-
-n_sfd = trouver_sfd(signal_bruite, n0, fc, BW, Tsymb, fe)
-debut_data = n_sfd + NB_CHIRP_DESC * Ns
-print("SFD à", n_sfd, "-> début des données à", debut_data)
-words, bits = demod_chain(signal_bruite[debut_data:], fe, fc, BW, Tsymb)
-print(words)
+signal_sync = synchroniser(signal_bruite, fc[0], BW, Tsymb, fe, NB_CHIRP_OFFSET)
+words, bits = demod_chain(signal_sync, fe, fc, BW, Tsymb)
 words_to_file(words, "out.bmp")
+print(words)
