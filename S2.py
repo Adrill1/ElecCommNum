@@ -3,6 +3,26 @@ import numpy as np
 import sys
 import matplotlib.pyplot as plt
 
+# ---- Constantes de test ----
+NB_CHIRP_PREAMBLE = 4
+NB_ECH_RETARD = 3005
+# ----------------------------
+
+# ---- Constantes modulation ----
+fe = 1e6
+BW =20e3
+SF= 7
+M=2**SF
+Tsymb=M/BW
+fc = [15e3, 40e3, 65e3, 90e3] # f0, f1, f2, f3
+# -------------------------------
+
+# ---- Constantes calculées ----
+NB_PORTEUSES = len(fc)
+SAMPLES_PER_SYMBOL = int(round(fe * Tsymb))
+bloc = SF * NB_PORTEUSES #28bits
+# --------------------
+
 file=open("imageS.bmp", "rb")
 data=file.read()
 print(len(data),"octets")
@@ -11,26 +31,11 @@ trame = "".join(format(octet, "08b") for octet in data)
 print(len(trame),"bits")
 print(trame[:len(trame)])
 
-NB_CHIRP_OFFSET = 4
-NB_ECH_RETARD = 3000
-
-fe = 1e6
-BW =20e3
-SF= 7
-M=2**SF
-Tsymb=M/BW
-Ns = int(round(fe * Tsymb))
-fc = [15e3, 40e3, 65e3, 90e3] # f0, f1, f2, f3
-NB_PORTEUSES = len(fc)
-# ---------- 3. Logique S/P ----------
-bloc = SF * NB_PORTEUSES #28bits
-
-# Si jamais la division de len(trame)n'est pas paire alors ça veut dire que le dernier bloc de 28 bit ne sera pas complet ce
-#qui implique que
-reste=len(trame)%bloc
-if reste!=0:
-    trame+= "0"*(bloc-reste)
-
+# Si la division de len(trame) n'est pas paire, alors le dernier bloc de 28 bit ne sera pas complet, 
+# ce qui implique que
+reste = len(trame) % bloc
+if reste != 0:
+    trame += "0" * (bloc - reste)
 
 # paquets de 7 bits -> entiers de 0 à 127
 
@@ -49,11 +54,8 @@ S = []
 for p in range(NB_PORTEUSES):
     S.append(symboles[p::NB_PORTEUSES])
 
-nb_symb = len(S[0])
-
 print("Temps symb: " ,Tsymb)
-
-print("Symboles par porteuse :", nb_symb)
+print("Symboles par porteuse :", len(S[0]))
 
 #file2=open("Imagerecu.bmp","wb")
 #file2.write(data)
@@ -61,14 +63,12 @@ print("Symboles par porteuse :", nb_symb)
 # 7bits par symbole soit 128 chip et Tsymb = 2𝑆𝐹/BW= 128/20 000=64 ms et symb = BW/2𝑆𝐹 ≈ 156,25 symboles/s
 
 
-
 # ---------- 4. Modulateurs CSS ----------
 # chirp d'un symbole autour de f0 (cf testChirp.py)
 def single_chirp(inputValue, f0, Bandwidth, SymbolDuration, fe):
-    nbEchantillons = int(round(fe * SymbolDuration))
     chirpRate = Bandwidth / SymbolDuration # chirp rate, Hz/s
     offset = inputValue * Bandwidth / M # 156,25 Hz par unité de symbole
-    t = np.arange(nbEchantillons) / fe
+    t = np.arange(SAMPLES_PER_SYMBOL) / fe
     f = (f0 - Bandwidth/2) + offset + chirpRate*t # départ à f0 - BW/2 + décalage
     f = np.where(f >= f0 + Bandwidth/2, f - Bandwidth, f) # repli en haut de bande
     phase = 2*np.pi*np.cumsum(f)/fe # phase = intégrale de f
@@ -79,12 +79,12 @@ x_porteuses = []
 for p in range(NB_PORTEUSES):
     voie = []
 
-    # préambule : chirps de base sur la porteuse 0, silence sur les autres
+    # préambule : faire k chirps de base sur la porteuse 0 seulement
     if p == 0:
-        for i in range(NB_CHIRP_OFFSET):
+        for i in range(NB_CHIRP_PREAMBLE):
             voie.append(single_chirp(0, fc[0], BW, Tsymb, fe))
     else:
-        voie.append(np.zeros(NB_CHIRP_OFFSET * Ns, dtype=complex))
+        voie.append(np.zeros(NB_CHIRP_PREAMBLE * SAMPLES_PER_SYMBOL, dtype=complex))
 
     # data
     for k in S[p]:
@@ -94,8 +94,10 @@ for p in range(NB_PORTEUSES):
 
 # ---------- 5. Somme ----------
 nb_ech = len(x_porteuses[0]) # nombre d'échantillons d'une voie
-x = np.zeros(nb_ech, dtype=complex) # signal vide de la bonne longueur
-for n in range(nb_ech): # pour chaque instant n
+x = np.zeros(nb_ech + NB_ECH_RETARD, dtype=complex) # signal vide de la bonne longueur
+
+# Création échantillons : somme de ce qu'apporte chaque porteuse modulée
+for n in range(nb_ech):           # pour chaque instant n
     for p in range(NB_PORTEUSES): # on ajoute l'échantillon n de chaque porteuse
         x[n] = x[n] + x_porteuses[p][n] # x[n] = x0[n] + x1[n] + x2[n] + x3[n]
 
@@ -108,7 +110,7 @@ print("Signal émis :", len(x), "échantillons, durée", len(x)/fe, "s")
 
 # ---------- 6. Plots ----------
 t = np.arange(len(x)) / fe
-n_aff = 3*Ns # 3 premiers symboles
+n_aff = 3*SAMPLES_PER_SYMBOL # 3 premiers symboles
 
 if 0:
     for p in range(NB_PORTEUSES):
@@ -167,8 +169,13 @@ if 0:
 
 # ---------- 5. Démodulateur ----------
 # Multiplier par conjugué
+"""
+inputChirp : échantillons d'un seul chirp (Fe * TSymb échantillons)
+f0 : Fréquence porteuse du chirp
+"""
 def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
-    conj = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe)) #chirp de ref
+    conj = np.conjugate(single_chirp(0, f0, Bandwidth, SymbolDuration, fe)) #chirp de ref, descendant (conjugué)
+    
     mult = conj * inputChirp
     
     N = np.size(mult)
@@ -176,7 +183,7 @@ def demod_singlechirp(inputChirp, f0, Bandwidth, SymbolDuration, fe):
 
     spectrum = np.fft.fft(mult)
 
-    # repli du spectre : les 2 raies dues au wrap (utile si fe > B)
+    # repli du spectre : les 2 raies dues au wrap (si fe > B)
     if N > M:
         folded = np.abs(spectrum[:M]) + np.abs(spectrum[N - M:])
     else:
@@ -197,33 +204,30 @@ def spectre_replie(seg, f0, B, Ts, fe):
     M = int(round(B * Ts))
     return np.abs(spectrum[:M]) + np.abs(spectrum[N - M:])
 
-def retard_grossier(x, f0, B, Ts, fe, nb_preambule):
-    """Estimation à ±fe/(2B) échantillons, via la formule du prof."""
-    Ns = int(round(fe * Ts))
+def retard_grossier(x, f0, B, Ts, fe):
+    """Estimation à ±fe/(2B) échantillons, via la formule du prof"""
     M = int(round(B * Ts))
     cumul = np.zeros(M)
     # fenêtres j = 1 .. nb-1 : entièrement dans le préambule si 0 <= d < Ns
-    for j in range(1, nb_preambule):
-        cumul += spectre_replie(x[j*Ns:(j+1)*Ns], f0, B, Ts, fe)
+    for j in range(1, NB_CHIRP_PREAMBLE):
+        cumul += spectre_replie(x[j*SAMPLES_PER_SYMBOL:(j+1)*SAMPLES_PER_SYMBOL], f0, B, Ts, fe)
     k = int(np.argmax(cumul))                  # pic, entre 0 et M-1
     return int(((-k) % M) * fe / B)            # d = (N/2 - imax) * fe/B
 
-def synchroniser(x, f0, B, Ts, fe, nb_preambule):
-    Ns = int(round(fe * Ts))
-    d0 = retard_grossier(x, f0, B, Ts, fe, nb_preambule)
+def synchroniser(x, f0, B, Ts, fe):
+    d0 = retard_grossier(x, f0, B, Ts, fe)
     print("Retard grossier :", d0, "échantillons")
-    debut_data = d0 + nb_preambule * Ns
+    debut_data = d0 + NB_CHIRP_PREAMBLE * SAMPLES_PER_SYMBOL
     # on rajoute un symbole de zéros : si d est surestimé de quelques échantillons,
     # le dernier symbole ne doit pas être perdu par le len(x)//N de demod_multi
-    return np.concatenate([x[debut_data:], np.zeros(Ns, dtype=complex)])
+    return np.concatenate([x[debut_data:], np.zeros(SAMPLES_PER_SYMBOL, dtype=complex)])
 
 def demod_multi(x, fe, f0_list, B, Ts):
-    N = int(round(fe * Ts))          # échantillons par symbole
-    nsym = len(x) // N
+    nsym = len(x) // SAMPLES_PER_SYMBOL
     out = np.zeros((len(f0_list), nsym), dtype=int)
     for c, f0 in enumerate(f0_list):
         for s in range(nsym):
-            seg = x[s*N:(s+1)*N]
+            seg = x[s*SAMPLES_PER_SYMBOL:(s+1)*SAMPLES_PER_SYMBOL]
             out[c, s] = demod_singlechirp(seg, f0, B, Ts, fe)
     return out
 
@@ -253,6 +257,7 @@ def words_to_file(words, filename="out.bmp"):
     if data[:2] == b"BM":
         size = int.from_bytes(data[2:6], "little")
         data = data[:size]
+        print("Fichier BMP OK")
     else:
         print("Attention : pas de signature 'BM' au début, décalage ou mauvais ordre de bits ?")
 
@@ -260,7 +265,7 @@ def words_to_file(words, filename="out.bmp"):
         f.write(data)
 
 
-signal_sync = synchroniser(signal_bruite, fc[0], BW, Tsymb, fe, NB_CHIRP_OFFSET)
+signal_sync = synchroniser(signal_bruite, fc[0], BW, Tsymb, fe)
 words, bits = demod_chain(signal_sync, fe, fc, BW, Tsymb)
-words_to_file(words, "out.bmp")
 print(words)
+words_to_file(words, "out.bmp")
